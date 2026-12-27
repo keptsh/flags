@@ -257,3 +257,20 @@ func TestExperimentCountsAndPersistence(t *testing.T) {
 		t.Fatalf("delete experiment: %d", code)
 	}
 }
+
+// Event values that add up past the float64 range used to turn the sum into
+// +Inf, which JSON cannot hold, so every later save failed.
+func TestHugeEventValuesCannotPoisonState(t *testing.T) {
+	ts := newTestServer(t, Config{})
+	do(t, "POST", ts.URL+"/flags", `{"name":"f","variations":[{"name":"on","value":true}]}`)
+	do(t, "POST", ts.URL+"/experiments", `{"name":"e","flag":"f"}`)
+	for i := 0; i < 3; i++ {
+		do(t, "POST", ts.URL+"/experiments/e/events", `{"entity_id":"u","event":"buy","value":1.7e308}`)
+	}
+	if code, body := do(t, "POST", ts.URL+"/flags", `{"name":"g","variations":[{"name":"on","value":true}]}`); code != 201 {
+		t.Fatalf("service broken by a huge event value: %d %v", code, body)
+	}
+	if code, _ := do(t, "POST", ts.URL+"/experiments/e/events", `{"entity_id":"u","event":"buy","value":1e101}`); code != 400 {
+		t.Fatalf("out-of-range value: %d, want 400", code)
+	}
+}

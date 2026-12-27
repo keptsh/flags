@@ -17,6 +17,10 @@ import (
 	"time"
 )
 
+// maxValue bounds what callers can send. Squares and sums of larger numbers
+// can overflow to Inf, which JSON cannot store, and would block every save.
+const maxValue = 1e100
+
 // EventCount aggregates one event type for one variation.
 type EventCount struct {
 	Count int64   `json:"count"`
@@ -410,11 +414,11 @@ func (s *Server) recordEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	for i, ev := range evs {
 		if ev.EntityID == "" || !nameRE.MatchString(ev.Event) {
-			return400(w, fmt.Sprintf("event %d: entity_id is required and event must match [A-Za-z0-9._-]{1,128}", i))
+			badRequest(w, fmt.Sprintf("event %d: entity_id is required and event must match [A-Za-z0-9._-]{1,128}", i))
 			return
 		}
-		if ev.Value != nil && (math.IsNaN(*ev.Value) || math.IsInf(*ev.Value, 0)) {
-			return400(w, fmt.Sprintf("event %d: value must be finite", i))
+		if ev.Value != nil && (math.IsNaN(*ev.Value) || math.Abs(*ev.Value) > maxValue) {
+			badRequest(w, fmt.Sprintf("event %d: value must be between -1e100 and 1e100", i))
 			return
 		}
 	}
@@ -456,7 +460,7 @@ func (s *Server) recordEvents(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"recorded": len(evs)})
 }
 
-func return400(w http.ResponseWriter, msg string) { writeError(w, http.StatusBadRequest, msg) }
+func badRequest(w http.ResponseWriter, msg string) { writeError(w, http.StatusBadRequest, msg) }
 
 // VariationResult is one row of experiment results.
 type VariationResult struct {
@@ -473,7 +477,8 @@ func (s *Server) results(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "experiment not found")
 		return
 	}
-	var names []string
+	// The flag's own variations first, then any it no longer has, by name.
+	var names, removed []string
 	if f, ok := s.st.Flags[e.Flag]; ok {
 		for _, v := range f.Variations {
 			names = append(names, v.Name)
@@ -485,9 +490,11 @@ func (s *Server) results(w http.ResponseWriter, r *http.Request) {
 			found = found || m == n
 		}
 		if !found {
-			names = append(names, n)
+			removed = append(removed, n)
 		}
 	}
+	sort.Strings(removed)
+	names = append(names, removed...)
 	rows := make([]VariationResult, 0, len(names))
 	for _, n := range names {
 		row := VariationResult{Variation: n, Events: map[string]map[string]any{}}
